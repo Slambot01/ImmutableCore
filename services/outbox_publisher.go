@@ -44,6 +44,10 @@ func (p *OutboxPublisher) Start(ctx context.Context) {
 
 // processOutbox fetches and processes unpublished outbox entries in batches.
 func (p *OutboxPublisher) processOutbox() {
+	// Cleanup runs every tick, not only when there are events to publish.
+	p.cleanupExpiredIdempotencyKeys()
+	p.cleanupExpiredRefreshTokens()
+
 	var entries []models.OutboxEntry
 
 	// Fetch up to 50 unpublished entries ordered by creation time.
@@ -80,10 +84,6 @@ func (p *OutboxPublisher) processOutbox() {
 			continue
 		}
 	}
-
-	// Periodic cleanup of expired data to prevent unbounded table growth.
-	p.cleanupExpiredIdempotencyKeys()
-	p.cleanupExpiredRefreshTokens()
 }
 
 // cleanupExpiredIdempotencyKeys deletes idempotency keys past their 24h TTL.

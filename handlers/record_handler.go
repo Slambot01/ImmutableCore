@@ -139,7 +139,7 @@ func (h *RecordHandler) UpdateRecord(c *gin.Context) {
 		return
 	}
 
-	record, err := h.Service.UpdateRecord(id, updates)
+	record, err := h.Service.UpdateRecord(c.GetString("userID"), id, updates)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -152,7 +152,7 @@ func (h *RecordHandler) UpdateRecord(c *gin.Context) {
 func (h *RecordHandler) DeleteRecord(c *gin.Context) {
 	id := c.Param("id")
 
-	err := h.Service.DeleteRecord(id)
+	err := h.Service.DeleteRecord(c.GetString("userID"), id)
 	if err != nil {
 		handleServiceError(c, err)
 		return

@@ -9,7 +9,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-
 func TestUserService_GetAllUsers(t *testing.T) {
 	service := &UserService{DB: testDB}
 
@@ -72,7 +71,7 @@ func TestUserService_UpdateUser(t *testing.T) {
 		cleanupTables(testDB)
 		created := createTestUser(t, "RoleChange", "rolechange@example.com", "viewer")
 
-		updated, err := service.UpdateUser(created.ID.String(), map[string]interface{}{
+		updated, err := service.UpdateUser("", created.ID.String(), map[string]interface{}{
 			"role": "analyst",
 		})
 
@@ -85,7 +84,7 @@ func TestUserService_UpdateUser(t *testing.T) {
 		cleanupTables(testDB)
 		created := createTestUser(t, "BadRole", "badrole@example.com", "viewer")
 
-		updated, err := service.UpdateUser(created.ID.String(), map[string]interface{}{
+		updated, err := service.UpdateUser("", created.ID.String(), map[string]interface{}{
 			"role": "superadmin",
 		})
 
@@ -97,7 +96,7 @@ func TestUserService_UpdateUser(t *testing.T) {
 	t.Run("UpdateUser non-existent ID returns not found", func(t *testing.T) {
 		cleanupTables(testDB)
 
-		updated, err := service.UpdateUser("00000000-0000-0000-0000-000000000000", map[string]interface{}{
+		updated, err := service.UpdateUser("", "00000000-0000-0000-0000-000000000000", map[string]interface{}{
 			"name": "Ghost",
 		})
 
@@ -111,7 +110,7 @@ func TestUserService_UpdateUser(t *testing.T) {
 		created := createTestUser(t, "NoPassChange", "nopass@example.com", "viewer")
 		originalPassword := created.Password
 
-		updated, err := service.UpdateUser(created.ID.String(), map[string]interface{}{
+		updated, err := service.UpdateUser("", created.ID.String(), map[string]interface{}{
 			"password": "newpassword",
 			"name":     "UpdatedName",
 		})
@@ -135,7 +134,7 @@ func TestUserService_DeleteUser(t *testing.T) {
 		cleanupTables(testDB)
 		created := createTestUser(t, "DeleteMe", "deleteme@example.com", "viewer")
 
-		err := service.DeleteUser(created.ID.String())
+		err := service.DeleteUser("", created.ID.String())
 		assert.NoError(t, err)
 
 		// Verify user no longer exists in DB.
@@ -147,7 +146,7 @@ func TestUserService_DeleteUser(t *testing.T) {
 	t.Run("DeleteUser non-existent ID returns error", func(t *testing.T) {
 		cleanupTables(testDB)
 
-		err := service.DeleteUser("00000000-0000-0000-0000-000000000000")
+		err := service.DeleteUser("", "00000000-0000-0000-0000-000000000000")
 
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")

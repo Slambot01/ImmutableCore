@@ -27,14 +27,14 @@ func TestAuthService_Register(t *testing.T) {
 		assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(user.Password), []byte("password123")))
 	})
 
-	t.Run("Register success as analyst", func(t *testing.T) {
+	t.Run("Register as analyst is forbidden", func(t *testing.T) {
 		cleanupTables(testDB)
 
 		user, err := service.Register("Bob", "bob@example.com", "password123", "analyst")
 
-		assert.NoError(t, err)
-		assert.NotNil(t, user)
-		assert.Equal(t, "analyst", string(user.Role))
+		assert.Error(t, err)
+		assert.Nil(t, user)
+		assert.Contains(t, err.Error(), "self-registration creates viewer")
 	})
 
 	t.Run("Register with empty role defaults to viewer", func(t *testing.T) {
@@ -54,7 +54,7 @@ func TestAuthService_Register(t *testing.T) {
 
 		assert.Error(t, err)
 		assert.Nil(t, user)
-		assert.Contains(t, err.Error(), "admin role cannot be self-assigned")
+		assert.Contains(t, err.Error(), "self-registration creates viewer")
 	})
 
 	t.Run("Register duplicate email returns error", func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestAuthService_Register(t *testing.T) {
 
 		assert.Error(t, err)
 		assert.Nil(t, user)
-		assert.Contains(t, err.Error(), "invalid role")
+		assert.Contains(t, err.Error(), "self-registration creates viewer")
 	})
 }
 
@@ -96,7 +96,7 @@ func TestAuthService_Login(t *testing.T) {
 
 	t.Run("Login success returns token and user", func(t *testing.T) {
 		cleanupTables(testDB)
-		_, _ = service.Register("LoginUser", "login@example.com", "correctpass", "analyst")
+		_, _ = service.Register("LoginUser", "login@example.com", "correctpass", "")
 
 		accessToken, _, user, err := service.Login(ctx, "login@example.com", "correctpass", "", "")
 
@@ -104,7 +104,7 @@ func TestAuthService_Login(t *testing.T) {
 		assert.NotEmpty(t, accessToken)
 		assert.NotNil(t, user)
 		assert.Equal(t, "login@example.com", user.Email)
-		assert.Equal(t, "analyst", string(user.Role))
+		assert.Equal(t, "viewer", string(user.Role))
 	})
 
 	t.Run("Login wrong password", func(t *testing.T) {

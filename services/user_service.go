@@ -1,6 +1,8 @@
 package services
 
 import (
+	"errors"
+
 	apperrors "finance-dashboard/errors"
 	"finance-dashboard/models"
 
@@ -36,7 +38,10 @@ func (s *UserService) GetUserByID(id string) (*models.User, error) {
 
 // UpdateUser applies a partial update to the user identified by id.
 // Password updates are explicitly excluded — use a dedicated flow instead.
-func (s *UserService) UpdateUser(id string, updates map[string]interface{}) (*models.User, error) {
+// updatableUserFields is the whitelist for UpdateUser; anything else is rejected.
+var updatableUserFields = map[string]struct{}{"name": {}, "role": {}, "is_active": {}}
+
+func (s *UserService) UpdateUser(actorID, id string, updates map[string]interface{}) (*models.User, error) {
 	// Fetch the existing user first.
 	user, err := s.GetUserByID(id)
 	if err != nil {
@@ -46,6 +51,12 @@ func (s *UserService) UpdateUser(id string, updates map[string]interface{}) (*mo
 	// Never allow password changes through generic updates.
 	delete(updates, "password")
 	delete(updates, "Password")
+
+	for k := range updates {
+		if _, ok := updatableUserFields[k]; !ok {
+			return nil, apperrors.Validation("field cannot be updated: " + k)
+		}
+	}
 
 	// Validate role if it's being changed.
 	if roleVal, ok := updates["role"]; ok {
@@ -65,7 +76,7 @@ func (s *UserService) UpdateUser(id string, updates map[string]interface{}) (*mo
 
 		// Emit audit event within the same transaction.
 		if s.AuditService != nil {
-			event := BuildAuditEvent("user", user.ID.String(), models.AuditUpdate, id, "", "", updates)
+			event := BuildAuditEvent("user", user.ID.String(), models.AuditUpdate, actorID, "", "", updates)
 			if err := s.AuditService.LogEvent(tx, event); err != nil {
 				return err
 			}
@@ -85,7 +96,7 @@ func (s *UserService) UpdateUser(id string, updates map[string]interface{}) (*mo
 }
 
 // DeleteUser permanently removes a user by UUID string (hard delete).
-func (s *UserService) DeleteUser(id string) error {
+func (s *UserService) DeleteUser(actorID, id string) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var user models.User
 		if err := tx.Where("id = ?", id).First(&user).Error; err != nil {
@@ -96,12 +107,15 @@ func (s *UserService) DeleteUser(id string) error {
 		}
 
 		if err := tx.Delete(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrForeignKeyViolated) {
+				return apperrors.Conflict("user has ledger history and cannot be deleted; deactivate the account instead")
+			}
 			return apperrors.Internal("failed to delete user", err)
 		}
 
 		// Emit audit event within the same transaction.
 		if s.AuditService != nil {
-			event := BuildAuditEvent("user", user.ID.String(), models.AuditDelete, id, "", "", nil)
+			event := BuildAuditEvent("user", user.ID.String(), models.AuditDelete, actorID, "", "", nil)
 			if err := s.AuditService.LogEvent(tx, event); err != nil {
 				return err
 			}

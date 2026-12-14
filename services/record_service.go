@@ -147,10 +147,24 @@ func (s *RecordService) GetRecordByID(id string) (*models.FinancialRecord, error
 
 // UpdateRecord applies a partial update to the record identified by id
 // within a database transaction. Validates type and amount if present.
-func (s *RecordService) UpdateRecord(id string, updates map[string]interface{}) (*models.FinancialRecord, error) {
+// updatableRecordFields is the whitelist for UpdateRecord; owner, IDs and timestamps cannot be changed.
+var updatableRecordFields = map[string]struct{}{"amount": {}, "type": {}, "category": {}, "date": {}, "notes": {}, "currency": {}}
+
+func (s *RecordService) UpdateRecord(actorID, id string, updates map[string]interface{}) (*models.FinancialRecord, error) {
 	record, err := s.GetRecordByID(id)
 	if err != nil {
 		return nil, err
+	}
+
+	for k := range updates {
+		if _, ok := updatableRecordFields[k]; !ok {
+			return nil, apperrors.Validation("field cannot be updated: " + k)
+		}
+	}
+	if v, ok := updates["category"]; ok {
+		if cat, isStr := v.(string); !isStr || strings.TrimSpace(cat) == "" {
+			return nil, apperrors.Validation("category is required")
+		}
 	}
 
 	// Validate type if being changed.
@@ -205,7 +219,7 @@ func (s *RecordService) UpdateRecord(id string, updates map[string]interface{}) 
 
 		// Emit audit event within the same transaction.
 		if s.AuditService != nil {
-			event := BuildAuditEvent("record", record.ID.String(), models.AuditUpdate, record.UserID.String(), "", "", updates)
+			event := BuildAuditEvent("record", record.ID.String(), models.AuditUpdate, actorID, "", "", updates)
 			if err := s.AuditService.LogEvent(tx, event); err != nil {
 				return err
 			}
@@ -228,7 +242,7 @@ func (s *RecordService) UpdateRecord(id string, updates map[string]interface{}) 
 
 // DeleteRecord performs a soft delete on the record identified by id
 // within a database transaction. GORM automatically sets the DeletedAt timestamp.
-func (s *RecordService) DeleteRecord(id string) error {
+func (s *RecordService) DeleteRecord(actorID, id string) error {
 	var record models.FinancialRecord
 
 	return s.DB.Transaction(func(tx *gorm.DB) error {
@@ -245,7 +259,7 @@ func (s *RecordService) DeleteRecord(id string) error {
 
 		// Emit audit event within the same transaction.
 		if s.AuditService != nil {
-			event := BuildAuditEvent("record", record.ID.String(), models.AuditDelete, record.UserID.String(), "", "", nil)
+			event := BuildAuditEvent("record", record.ID.String(), models.AuditDelete, actorID, "", "", nil)
 			if err := s.AuditService.LogEvent(tx, event); err != nil {
 				return err
 			}

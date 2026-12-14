@@ -14,7 +14,8 @@ type DashboardService struct {
 }
 
 // GetSummary returns aggregate totals across all non-deleted financial records grouped by currency:
-func (s *DashboardService) GetSummary() (map[string]map[string]interface{}, error) {
+// An empty userID summarises all users.
+func (s *DashboardService) GetSummary(userID string) (map[string]map[string]interface{}, error) {
 	type summaryResult struct {
 		Currency      string
 		TotalIncome   decimal.Decimal
@@ -24,7 +25,11 @@ func (s *DashboardService) GetSummary() (map[string]map[string]interface{}, erro
 
 	var results []summaryResult
 
-	err := s.DB.Model(&models.FinancialRecord{}).
+	query := s.DB.Model(&models.FinancialRecord{})
+	if userID != "" {
+		query = query.Where("user_id = ?", userID)
+	}
+	err := query.
 		Select(
 			"currency",
 			"COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS total_income",

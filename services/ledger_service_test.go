@@ -44,7 +44,7 @@ func TestLedgerService_PostTransaction(t *testing.T) {
 		testDB.First(&updatedCash, "id = ?", cash.ID)
 		testDB.First(&updatedRevenue, "id = ?", revenue.ID)
 
-		assert.True(t, decimal.NewFromFloat(50000).Equal(updatedCash.Balance))   // Asset debited = increased
+		assert.True(t, decimal.NewFromFloat(50000).Equal(updatedCash.Balance))    // Asset debited = increased
 		assert.True(t, decimal.NewFromFloat(50000).Equal(updatedRevenue.Balance)) // Revenue credited = increased
 	})
 
@@ -177,8 +177,8 @@ func TestLedgerService_PostTransaction(t *testing.T) {
 		testDB.First(&updatedRevenue, "id = ?", revenue.ID)
 
 		assert.True(t, decimal.NewFromFloat(75000).Equal(updatedCash.Balance))     // 100000 - 25000
-		assert.True(t, decimal.NewFromFloat(25000).Equal(updatedExpenses.Balance))  // debited
-		assert.True(t, decimal.NewFromFloat(100000).Equal(updatedRevenue.Balance))  // credited
+		assert.True(t, decimal.NewFromFloat(25000).Equal(updatedExpenses.Balance)) // debited
+		assert.True(t, decimal.NewFromFloat(100000).Equal(updatedRevenue.Balance)) // credited
 	})
 
 	_ = accountService // suppress unused warning
@@ -229,7 +229,7 @@ func TestLedgerService_GetTransactions(t *testing.T) {
 			},
 		})
 
-		entries, total, err := service.GetTransactions(cash.ID.String(), 1, 10)
+		entries, total, err := service.GetTransactions(cash.ID.String(), "", 1, 10)
 
 		assert.NoError(t, err)
 		assert.Equal(t, int64(1), total)

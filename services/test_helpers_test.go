@@ -42,7 +42,7 @@ func setupTestDB() *gorm.DB {
 
 	// Log connection info without credentials.
 	log.Printf("Connecting to test database: %s@%s:%s/%s", user, host, port, dbName)
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true})
 	if err != nil {
 		log.Fatalf("Failed to connect to test database: %v", err)
 	}

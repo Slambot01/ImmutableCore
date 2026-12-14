@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 
+	"finance-dashboard/models"
+
 	"finance-dashboard/services"
 	"finance-dashboard/utils"
 
@@ -16,7 +18,12 @@ type DashboardHandler struct {
 
 // GetSummary handles GET /dashboard/summary — returns aggregate financial totals.
 func (h *DashboardHandler) GetSummary(c *gin.Context) {
-	summary, err := h.Service.GetSummary()
+	// Viewers only see totals for their own records.
+	userID := ""
+	if c.GetString("userRole") == string(models.RoleViewer) {
+		userID = c.GetString("userID")
+	}
+	summary, err := h.Service.GetSummary(userID)
 	if err != nil {
 		handleServiceError(c, err)
 		return

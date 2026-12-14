@@ -14,14 +14,19 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // IdempotencyMiddleware prevents duplicate processing of mutating requests.
-// Clients include an Idempotency-Key header; if the key was seen before and
-// the request body matches, the cached response is returned. If the key was
-// seen with a different body, a 422 Unprocessable Entity is returned.
+// Clients include an Idempotency-Key header. The key is scoped to the caller,
+// the method and the route, and is claimed atomically BEFORE the handler runs,
+// so concurrent retries cannot both execute:
+//   - first request with the key: runs, and its response is stored
+//   - same key + same body after completion: stored response is replayed
+//   - same key while the first is still running: 409 Conflict
+//   - same key + different body: 422 Unprocessable Entity
 //
-// Keys expire after 24 hours and are scoped per-user.
+// 5xx responses are not stored, so the client can retry them. Keys expire after 24 hours.
 func IdempotencyMiddleware(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Only apply to mutating methods.
@@ -32,7 +37,7 @@ func IdempotencyMiddleware(db *gorm.DB) gin.HandlerFunc {
 
 		key := c.GetHeader("Idempotency-Key")
 		if key == "" {
-			// No idempotency key provided — proceed normally.
+			// No idempotency key provided: proceed normally.
 			c.Next()
 			return
 		}
@@ -48,29 +53,55 @@ func IdempotencyMiddleware(db *gorm.DB) gin.HandlerFunc {
 		}
 		// Restore the body so downstream handlers can read it.
 		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
 		requestHash := hashBody(bodyBytes)
 
-		// Check if this key already exists.
-		var existing models.IdempotencyKey
-		result := db.Where("\"key\" = ? AND expires_at > ?", key, time.Now()).First(&existing)
+		// Hashing keeps the stored key within varchar(255) whatever the client sends.
+		scopedKey := hashBody([]byte(userID + "\n" + c.Request.Method + "\n" + c.FullPath() + "\n" + key))
 
-		if result.Error == nil {
-			// Key exists — check if the request body matches.
-			if existing.RequestHash != requestHash {
-				utils.Error(c, http.StatusUnprocessableEntity,
-					"idempotency key already used with a different request body")
-				c.Abort()
-				return
-			}
+		// Free the key if a previous use has expired but not been cleaned up yet.
+		db.Where(`"key" = ? AND expires_at <= ?`, scopedKey, time.Now()).Delete(&models.IdempotencyKey{})
 
-			// Return the cached response.
-			c.Data(existing.ResponseCode, "application/json; charset=utf-8", []byte(existing.ResponseBody))
+		// Claim the key: only the request whose INSERT succeeds runs the handler.
+		// ResponseCode 0 marks "still processing".
+		record := models.IdempotencyKey{Key: scopedKey, RequestHash: requestHash}
+		if uid, parseErr := uuid.Parse(userID); parseErr == nil {
+			record.UserID = uid
+		}
+		res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&record)
+		if res.Error != nil {
+			// Fail closed: without the store we cannot promise exactly-once.
+			utils.Error(c, http.StatusServiceUnavailable, "idempotency store unavailable, please retry")
 			c.Abort()
 			return
 		}
 
-		// Key not found — capture the response.
+		if res.RowsAffected == 0 {
+			var existing models.IdempotencyKey
+			if err := db.Where(`"key" = ?`, scopedKey).First(&existing).Error; err != nil {
+				utils.Error(c, http.StatusServiceUnavailable, "idempotency store unavailable, please retry")
+				c.Abort()
+				return
+			}
+			switch {
+			case existing.RequestHash != requestHash:
+				utils.Error(c, http.StatusUnprocessableEntity, "idempotency key already used with a different request body")
+			case existing.ResponseCode == 0:
+				utils.Error(c, http.StatusConflict, "a request with this idempotency key is still being processed")
+			default:
+				c.Data(existing.ResponseCode, "application/json; charset=utf-8", []byte(existing.ResponseBody))
+			}
+			c.Abort()
+			return
+		}
+
+		// A panic must not leave the key stuck in "processing" for 24 hours.
+		defer func() {
+			if r := recover(); r != nil {
+				db.Delete(&record)
+				panic(r)
+			}
+		}()
+
 		writer := &responseCapture{
 			ResponseWriter: c.Writer,
 			body:           &bytes.Buffer{},
@@ -80,23 +111,14 @@ func IdempotencyMiddleware(db *gorm.DB) gin.HandlerFunc {
 
 		c.Next()
 
-		// Store the response for future replays.
-		idempotencyRecord := models.IdempotencyKey{
-			Key:          key,
-			RequestHash:  requestHash,
-			ResponseCode: writer.statusCode,
-			ResponseBody: writer.body.String(),
+		if writer.statusCode >= http.StatusInternalServerError {
+			db.Delete(&record)
+			return
 		}
-
-		// Parse userID if present.
-		if userID != "" {
-			if uid, parseErr := parseUUID(userID); parseErr == nil {
-				idempotencyRecord.UserID = uid
-			}
-		}
-
-		// Best-effort storage — don't fail the request if caching fails.
-		_ = db.Create(&idempotencyRecord).Error
+		db.Model(&record).Updates(map[string]interface{}{
+			"response_code": writer.statusCode,
+			"response_body": writer.body.String(),
+		})
 	}
 }
 
@@ -120,9 +142,4 @@ func (w *responseCapture) WriteHeader(code int) {
 func hashBody(body []byte) string {
 	hash := sha256.Sum256(body)
 	return hex.EncodeToString(hash[:])
-}
-
-// parseUUID parses a UUID string using the google/uuid library.
-func parseUUID(s string) (uuid.UUID, error) {
-	return uuid.Parse(s)
 }

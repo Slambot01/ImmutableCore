@@ -4,7 +4,7 @@
     <strong>A production-grade financial services API built with Go</strong>
   </p>
   <p align="center">
-    Double-entry ledger &bull; Token rotation &bull; Idempotent transactions &bull; SOC 2-ready audit trail
+    Double-entry ledger &bull; Token rotation &bull; Idempotent transactions &bull; Transactional audit trail
   </p>
   <p align="center">
     <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.25+">
@@ -27,7 +27,7 @@ Key architectural patterns implemented:
 - **Double-entry bookkeeping** ensures every rupee is accounted for (debits always equal credits)
 - **Idempotent mutations** prevent duplicate charges when clients retry failed requests
 - **Token rotation with replay attack detection** automatically revokes all sessions if a stolen refresh token is reused
-- **Transactional audit logging** creates an immutable, SOC 2-compliant trail of every state change
+- **Transactional audit logging** creates an append-only trail of every state change
 
 ---
 
@@ -43,7 +43,7 @@ Every HTTP request passes through a layered middleware pipeline before reaching 
 Client Request
     |
     v
-[ Rate Limiter ] --> [ Request ID ] --> [ JWT Auth ] --> [ RBAC ] --> [ Idempotency ]
+[ Request ID ] --> [ Logger ] --> [ Rate Limiter ] --> [ JWT Auth ] --> [ Idempotency ] --> [ RBAC ]
                                                                           |
                                                                           v
                                                                     [ Handlers ]
@@ -132,7 +132,7 @@ Refresh tokens are stored as **SHA-256 hashes** in the database. The raw token i
 
 ---
 
-### 4. SOC 2-Ready Audit Trail
+### 4. Transactional Audit Trail
 
 Every state-changing operation (create, update, delete, login) automatically records an immutable audit event **inside the same database transaction** as the business operation. This guarantees the audit trail is always consistent with the actual data, even if the server crashes mid-request.
 
@@ -169,7 +169,7 @@ Three distinct permission tiers enforced at the middleware layer:
 | Manage users | ❌ | ❌ | ✅ |
 | View audit log | ❌ | ❌ | ✅ |
 
-**Security enforcement:** Admin role cannot be self-assigned during registration. Users must register as `viewer` or `analyst` and be promoted by an existing admin. This prevents privilege escalation attacks.
+**Security enforcement:** Self-registration always creates a `viewer`. Analysts can read every user's records, so `analyst` and `admin` are granted only by an existing admin. Viewers see dashboard totals and ledger entries for their own accounts only.
 
 ---
 
@@ -251,39 +251,26 @@ decimal:  0.1 + 0.2 = 0.3                  (CORRECT)
 
 ### Prerequisites
 
-- **Go** 1.21 or higher
+- **Go** 1.25 or higher
 - **PostgreSQL** 12+ (or Docker)
 - **Docker** (optional, for running PostgreSQL in a container)
 
-### Option A: Run with Docker (Recommended)
+### Option A: Run with Docker Compose (Recommended)
 
 ```bash
-# Clone the repository
-git clone https://github.com/Slambot01/Finance_Project.git
-cd Finance_Project
+git clone https://github.com/Slambot01/ImmutableCore.git
+cd ImmutableCore
 
-# Start PostgreSQL in Docker
-docker run -d --name fintech_postgres \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_PASSWORD=postgres \
-  -e POSTGRES_DB=finance_dashboard \
-  -p 5432:5432 \
-  postgres:16-alpine
-
-# Configure environment
-cp .env.example .env
-
-# Install dependencies and run
-go mod tidy
-go run cmd/main.go
+# Starts PostgreSQL and the API. There is no default JWT secret on purpose.
+JWT_SECRET=$(openssl rand -hex 32) docker compose up --build
 ```
 
 ### Option B: Use Existing PostgreSQL
 
 ```bash
 # Clone and configure
-git clone https://github.com/Slambot01/Finance_Project.git
-cd Finance_Project
+git clone https://github.com/Slambot01/ImmutableCore.git
+cd ImmutableCore
 cp .env.example .env
 
 # Edit .env with your database credentials
@@ -312,11 +299,14 @@ Server running on port 8080
 | `DB_USER` | Database username | `postgres` |
 | `DB_PASSWORD` | Database password | `postgres` |
 | `DB_NAME` | Database name | `finance_dashboard` |
-| `JWT_SECRET` | Secret key for signing JWTs | `supersecretkey123` |
+| `JWT_SECRET` | Secret key for signing JWTs (required) | none |
 | `JWT_EXPIRY_HOURS` | Legacy token expiry (hours) | `24` |
 | `ACCESS_TOKEN_EXPIRY_MINUTES` | Access token lifetime | `15` |
 | `REFRESH_TOKEN_EXPIRY_DAYS` | Refresh token lifetime | `7` |
 | `PORT` | Server port | `8080` |
+| `DB_SSL_MODE` | PostgreSQL `sslmode` (`disable` for local dev) | `require` |
+| `APP_ENV` | `development` or `production` | `development` |
+| `TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is trusted. Set this behind a load balancer, or every client shares one rate-limit bucket. | empty (trust none) |
 
 ---
 
@@ -428,10 +418,12 @@ curl http://localhost:8080/api/dashboard/summary \
   "success": true,
   "message": "dashboard summary retrieved successfully",
   "data": {
-    "total_income": 150000.00,
-    "total_expenses": 85000.00,
-    "net_balance": 65000.00,
-    "total_records": 42
+    "INR": {
+      "total_income": "150000",
+      "total_expenses": "85000",
+      "net_balance": "65000",
+      "total_records": 42
+    }
   }
 }
 ```
@@ -532,8 +524,8 @@ FintechAPI_Backend/
 The project includes **83+ test cases** running against a real PostgreSQL database (not mocks) for maximum confidence:
 
 ```bash
-# Run all tests
-go test ./... -v
+# Run all tests (-p 1: packages share one test database)
+go test -race -count=1 -p 1 ./...
 
 # Run only service layer tests
 go test ./services/... -v
@@ -577,6 +569,25 @@ ok   finance-dashboard/utils       0.340s   ✅
 
 ---
 
+## Correctness Under Concurrency
+
+I probed the API with parallel requests and edge-case inputs, fixed each bug at its root, and turned every probe into a regression test (`services/regression_test.go`, `middleware/idempotency_race_test.go`). CI runs them with the race detector on every push.
+
+| Bug found | Fix | Proving test |
+|-----------|-----|--------------|
+| Six parallel requests with the same idempotency key created 4 records | Claim the key with `INSERT ... ON CONFLICT DO NOTHING` before running the handler; duplicates get 409 while the first is in flight | `TestIdempotency_ConcurrentSameKeyRunsHandlerOnce` |
+| One user's idempotency key replayed another user's response, before RBAC ran | Keys are scoped by user, method and route | `TestIdempotency_KeyIsScopedPerUser` |
+| A 500 response was cached, so a retry could never succeed | 5xx responses release the key | `TestIdempotency_ServerErrorsAreNotCached` |
+| Eight parallel refreshes of one token left the user with zero valid sessions | Conditional `UPDATE ... WHERE revoked_at IS NULL` in one transaction, plus a 10-second grace window before reuse revokes the family | `TestRegression_ParallelRefreshOnlyOneWins` |
+| 5-decimal amounts were rounded differently on each side, storing an unbalanced ledger | Reject more than 4 decimal places | `TestRegression_LedgerRejectsBadAmountsAndCurrencies` |
+| An INR debit could balance a USD credit | All entries must share one currency, matching their accounts | same |
+| Concurrent registrations with one email returned five 500s | Unique violation maps to 409; emails are case-insensitive | `TestRegression_ConcurrentRegistrationSameEmail` |
+| Deleting a user with ledger history returned 500 | Foreign-key violation maps to 409 | `TestRegression_DeleteUserWithLedgerHistoryIsConflict` |
+| `PUT` could rewrite a record's `user_id` | Whitelisted update fields | `TestRegression_UpdateWhitelists` |
+| The JWT tamper test failed about 1 run in 16 | It flipped the last base64 character, whose low bits are ignored | `TestValidateToken` |
+
+---
+
 ## Security Measures
 
 | Layer | Implementation |
@@ -587,7 +598,8 @@ ok   finance-dashboard/utils       0.340s   ✅
 | **Replay Protection** | Refresh token rotation with family-based revocation on reuse. |
 | **Rate Limiting** | IP-based throttling at 100 requests/minute using `x/time/rate`. |
 | **ID Enumeration** | UUID v4 primary keys. No sequential/guessable identifiers. |
-| **Privilege Escalation** | Admin role cannot be self-assigned during registration. |
+| **Privilege Escalation** | Registration always creates a viewer. Update endpoints accept only whitelisted fields, so owners, IDs and emails cannot be overwritten. |
+| **Client IP Spoofing** | `X-Forwarded-For` is ignored unless the sender is in `TRUSTED_PROXIES`, so the rate limiter cannot be bypassed with a fake header. |
 | **Request Correlation** | Every request gets a unique UUID for end-to-end tracing. |
 | **Soft Delete** | Financial records are never physically deleted, preserving audit integrity. |
 
@@ -625,7 +637,7 @@ A complete Postman collection is included for manual API testing:
 
 | Category | Technology |
 |----------|-----------|
-| Language | Go 1.21+ |
+| Language | Go 1.25+ |
 | Framework | Gin (HTTP router) |
 | ORM | GORM (with PostgreSQL driver) |
 | Database | PostgreSQL 12+ |
