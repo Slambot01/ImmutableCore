@@ -21,7 +21,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"name\": \"Jane Doe\",\n  \"email\": \"jane@example.com\",\n  \"password\": \"securepassword123\",\n  \"role\": \"admin\"\n}"
+							"raw": "{\n  \"name\": \"Jane Doe\",\n  \"email\": \"jane@example.com\",\n  \"password\": \"securepassword123\"\n}"
 						},
 						"url": {
 							"raw": "{{base_url}}/auth/register",
@@ -132,7 +132,7 @@
 								}
 							]
 						},
-						"description": "Permanently delete a user. Associated financial records are cascade-deleted. Requires admin role."
+						"description": "Delete a user. Returns 409 if the user has ledger history; deactivate them instead. Requires admin role."
 					}
 				}
 			]
