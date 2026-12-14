@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	apperrors "finance-dashboard/errors"
 	"finance-dashboard/models"
@@ -32,28 +34,22 @@ var validRoles = map[models.RoleType]struct{}{
 // On success, default accounts (Cash, Revenue, Expenses) are auto-created and
 // a user.registered audit event is emitted — all within the same transaction.
 func (s *AuthService) Register(name, email, password, role string) (*models.User, error) {
-	// Default to viewer if no role provided.
+	// Self-registration always creates viewers: analysts can read every user's
+	// records, so higher roles must be granted by an admin.
 	if role == "" {
 		role = string(models.RoleViewer)
 	}
-
-	// Prevent self-assignment of admin role during registration.
-	// Admin accounts must be promoted by an existing admin through the
-	// user management endpoint. This prevents privilege escalation.
-	if models.RoleType(role) == models.RoleAdmin {
-		return nil, apperrors.Forbidden("admin role cannot be self-assigned during registration; register as viewer or analyst and request promotion from an admin")
+	if models.RoleType(role) != models.RoleViewer {
+		return nil, apperrors.Forbidden("self-registration creates viewer accounts; ask an admin to change your role")
 	}
-
-	if _, ok := validRoles[models.RoleType(role)]; !ok {
-		return nil, apperrors.Validation("invalid role: must be one of viewer, analyst, admin")
-	}
+	email = strings.ToLower(strings.TrimSpace(email))
 
 	var user models.User
 
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		// Check for existing email inside the transaction for atomicity.
 		var count int64
-		if err := tx.Model(&models.User{}).Where("email = ?", email).Count(&count).Error; err != nil {
+		if err := tx.Model(&models.User{}).Where("LOWER(email) = ?", email).Count(&count).Error; err != nil {
 			return apperrors.Internal("failed to check existing email", err)
 		}
 		if count > 0 {
@@ -75,6 +71,9 @@ func (s *AuthService) Register(name, email, password, role string) (*models.User
 		}
 
 		if err := tx.Create(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrDuplicatedKey) { // lost a race with a concurrent registration
+				return apperrors.Conflict("email already registered")
+			}
 			return apperrors.Internal("failed to create user", err)
 		}
 
@@ -109,19 +108,20 @@ func (s *AuthService) Register(name, email, password, role string) (*models.User
 // requestID and ipAddress are used for audit logging only; they may be empty.
 func (s *AuthService) Login(_ context.Context, email, password, requestID, ipAddress string) (accessToken, refreshToken string, user *models.User, err error) {
 	var u models.User
-	if dbErr := s.DB.Where("email = ?", email).First(&u).Error; dbErr != nil {
+	if dbErr := s.DB.Where("LOWER(email) = ?", strings.ToLower(strings.TrimSpace(email))).First(&u).Error; dbErr != nil {
 		if dbErr == gorm.ErrRecordNotFound {
 			return "", "", nil, apperrors.Unauthorized("invalid email or password")
 		}
 		return "", "", nil, apperrors.Internal("failed to query user", dbErr)
 	}
 
-	if !u.IsActive {
-		return "", "", nil, apperrors.Unauthorized("account is deactivated")
-	}
-
+	// Password first, so a wrong password never reveals that an account is deactivated.
 	if bcryptErr := bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(password)); bcryptErr != nil {
 		return "", "", nil, apperrors.Unauthorized("invalid email or password")
+	}
+
+	if !u.IsActive {
+		return "", "", nil, apperrors.Unauthorized("account is deactivated")
 	}
 
 	// Issue a full token pair (access + refresh) via the TokenService.
@@ -141,7 +141,6 @@ func (s *AuthService) Login(_ context.Context, email, password, requestID, ipAdd
 			return s.AuditService.LogEvent(tx, event)
 		})
 	}
-
 
 	return accessToken, refreshToken, &u, nil
 }

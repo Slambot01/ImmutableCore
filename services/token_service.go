@@ -24,11 +24,21 @@ type TokenService struct {
 	RefreshTokenExpiryDays int
 }
 
+// refreshGracePeriod: a token replaced this recently is most likely a parallel
+// refresh from the same client (two tabs), not a stolen copy.
+const refreshGracePeriod = 10 * time.Second
+
 // IssueTokenPair generates a short-lived access token (15 min default) and a
-// refresh token (7 day default), stores the refresh token hash in the database,
-// and returns both tokens as raw strings.
+// refresh token (7 day default) in a new token family, stores the refresh
+// token hash, and returns both tokens as raw strings.
 func (s *TokenService) IssueTokenPair(user *models.User) (accessToken, refreshToken string, err error) {
-	// Generate access token.
+	accessToken, refreshToken, _, err = s.issueTokenPair(s.DB, user, uuid.New())
+	return accessToken, refreshToken, err
+}
+
+// issueTokenPair creates a token pair in the given family using db (which may
+// be a transaction) and returns the stored refresh token's ID.
+func (s *TokenService) issueTokenPair(db *gorm.DB, user *models.User, familyID uuid.UUID) (accessToken, refreshToken string, tokenID uuid.UUID, err error) {
 	expiryMins := s.AccessTokenExpiryMins
 	if expiryMins <= 0 {
 		expiryMins = 15
@@ -39,39 +49,38 @@ func (s *TokenService) IssueTokenPair(user *models.User) (accessToken, refreshTo
 		s.JWTSecret, time.Duration(expiryMins)*time.Minute,
 	)
 	if err != nil {
-		return "", "", apperrors.Internal("failed to generate access token", err)
+		return "", "", uuid.Nil, apperrors.Internal("failed to generate access token", err)
 	}
 
 	// Generate refresh token (cryptographically random).
 	refreshToken, err = generateSecureToken()
 	if err != nil {
-		return "", "", apperrors.Internal("failed to generate refresh token", err)
+		return "", "", uuid.Nil, apperrors.Internal("failed to generate refresh token", err)
 	}
 
-	// Store hashed refresh token in database.
-	familyID := uuid.New()
 	expiryDays := s.RefreshTokenExpiryDays
 	if expiryDays <= 0 {
 		expiryDays = 7
 	}
 
-	refreshTokenRecord := models.RefreshToken{
+	record := models.RefreshToken{
 		UserID:    user.ID,
 		TokenHash: hashToken(refreshToken),
 		FamilyID:  familyID,
 		ExpiresAt: time.Now().Add(time.Duration(expiryDays) * 24 * time.Hour),
 	}
-
-	if err := s.DB.Create(&refreshTokenRecord).Error; err != nil {
-		return "", "", apperrors.Internal("failed to store refresh token", err)
+	if err := db.Create(&record).Error; err != nil {
+		return "", "", uuid.Nil, apperrors.Internal("failed to store refresh token", err)
 	}
 
-	return accessToken, refreshToken, nil
+	return accessToken, refreshToken, record.ID, nil
 }
 
 // RefreshTokens validates the provided refresh token, revokes it, issues a new
-// token pair, and returns them. If a revoked token is presented, all tokens
-// in the family are revoked (replay attack detection).
+// token pair in the same family, and returns them. Rotation is atomic: of
+// several concurrent refreshes with one token, exactly one succeeds. If a token
+// revoked longer ago than the grace period is presented, all tokens in the
+// family are revoked (replay attack detection).
 func (s *TokenService) RefreshTokens(rawRefreshToken string) (accessToken, newRefreshToken string, err error) {
 	tokenHash := hashToken(rawRefreshToken)
 
@@ -83,51 +92,49 @@ func (s *TokenService) RefreshTokens(rawRefreshToken string) (accessToken, newRe
 		return "", "", apperrors.Internal("failed to look up refresh token", err)
 	}
 
-	// If the token was already revoked, this is a replay attack.
-	// Revoke ALL tokens in this family as a security measure.
 	if existingToken.IsRevoked() {
+		if existingToken.ReplacedBy != nil && time.Since(*existingToken.RevokedAt) < refreshGracePeriod {
+			return "", "", apperrors.Unauthorized("refresh token already used")
+		}
+		// A revoked token presented again: treat as a stolen copy and revoke the whole family.
 		_ = s.RevokeTokenFamily(existingToken.FamilyID)
-		return "", "", apperrors.Unauthorized("refresh token reuse detected — all sessions revoked for security")
+		return "", "", apperrors.Unauthorized("refresh token reuse detected; all sessions revoked for security")
 	}
 
 	if existingToken.IsExpired() {
 		return "", "", apperrors.Unauthorized("refresh token has expired")
 	}
 
-	// Look up the user.
 	var user models.User
 	if err := s.DB.Where("id = ?", existingToken.UserID).First(&user).Error; err != nil {
 		return "", "", apperrors.Internal("failed to look up user for token refresh", err)
 	}
-
 	if !user.IsActive {
 		return "", "", apperrors.Unauthorized("account is deactivated")
 	}
 
-	// Issue new token pair.
-	accessToken, newRefreshToken, err = s.IssueTokenPair(&user)
+	err = s.DB.Transaction(func(tx *gorm.DB) error {
+		var newID uuid.UUID
+		var issueErr error
+		accessToken, newRefreshToken, newID, issueErr = s.issueTokenPair(tx, &user, existingToken.FamilyID)
+		if issueErr != nil {
+			return issueErr
+		}
+		// Conditional revoke: a concurrent refresh that already rotated this token wins; we roll back.
+		res := tx.Model(&models.RefreshToken{}).
+			Where("id = ? AND revoked_at IS NULL", existingToken.ID).
+			Updates(map[string]interface{}{"revoked_at": time.Now(), "replaced_by": newID})
+		if res.Error != nil {
+			return apperrors.Internal("failed to rotate refresh token", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return apperrors.Unauthorized("refresh token already used")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", "", err
 	}
-
-	// Revoke the old token and link it to the new one.
-	now := time.Now()
-	newTokenHash := hashToken(newRefreshToken)
-
-	var newTokenRecord models.RefreshToken
-	if err := s.DB.Where("token_hash = ?", newTokenHash).First(&newTokenRecord).Error; err != nil {
-		return "", "", apperrors.Internal("failed to find new refresh token", err)
-	}
-
-	// Update the new token to inherit the family from the old token.
-	s.DB.Model(&newTokenRecord).Update("family_id", existingToken.FamilyID)
-
-	// Mark old token as revoked and replaced.
-	s.DB.Model(&existingToken).Updates(map[string]interface{}{
-		"revoked_at":  &now,
-		"replaced_by": &newTokenRecord.ID,
-	})
-
 	return accessToken, newRefreshToken, nil
 }
 

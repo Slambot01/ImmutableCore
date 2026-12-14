@@ -1,6 +1,8 @@
 package services
 
 import (
+	"strings"
+
 	apperrors "finance-dashboard/errors"
 	"finance-dashboard/models"
 
@@ -21,13 +23,14 @@ type LedgerService struct {
 
 // PostTransactionRequest represents a request to post a double-entry transaction.
 type PostTransactionRequest struct {
-	Description string                `json:"description"`
-	Entries     []LedgerEntryRequest  `json:"entries"`
+	Description string               `json:"description"`
+	Entries     []LedgerEntryRequest `json:"entries"`
+	ActorID     string               `json:"-"` // set from the authenticated user, never from the body
 }
 
 // LedgerEntryRequest represents a single debit or credit line in a transaction request.
 type LedgerEntryRequest struct {
-	AccountID uuid.UUID       `json:"account_id"`
+	AccountID uuid.UUID        `json:"account_id"`
 	EntryType models.EntryType `json:"entry_type"` // "debit" or "credit"
 	Amount    decimal.Decimal  `json:"amount"`
 	Currency  string           `json:"currency"`
@@ -47,10 +50,14 @@ func (s *LedgerService) PostTransaction(req PostTransactionRequest) ([]models.Le
 	// Validate the fundamental accounting invariant: sum(debits) == sum(credits).
 	totalDebits := decimal.Zero
 	totalCredits := decimal.Zero
-	
+
 	for _, e := range req.Entries {
 		if e.Amount.LessThanOrEqual(decimal.Zero) {
 			return nil, apperrors.Validation("all entry amounts must be greater than zero")
+		}
+		// Columns are numeric(19,4); Postgres would silently round extra digits after we checked the balance.
+		if !e.Amount.Equal(e.Amount.Round(4)) {
+			return nil, apperrors.Validation("amounts can have at most 4 decimal places")
 		}
 		if e.EntryType != models.Debit && e.EntryType != models.Credit {
 			return nil, apperrors.Validation("entry_type must be 'debit' or 'credit'")
@@ -101,10 +108,20 @@ func (s *LedgerService) PostTransaction(req PostTransactionRequest) ([]models.Le
 		}
 
 		// Insert ledger entries and compute balance updates.
+		txCurrency := ""
 		for _, e := range req.Entries {
-			currency := e.Currency
+			account := accountMap[e.AccountID]
+			currency := strings.ToUpper(e.Currency)
 			if currency == "" {
-				currency = "INR"
+				currency = account.Currency
+			}
+			if currency != account.Currency {
+				return apperrors.Validation("entry currency must match its account's currency")
+			}
+			if txCurrency == "" {
+				txCurrency = currency
+			} else if currency != txCurrency {
+				return apperrors.Validation("all entries in a transaction must use the same currency")
 			}
 
 			entry := models.LedgerEntry{
@@ -124,7 +141,6 @@ func (s *LedgerService) PostTransaction(req PostTransactionRequest) ([]models.Le
 			// Update account balance.
 			// Debits increase asset/expense accounts, decrease liability/revenue/equity.
 			// Credits decrease asset/expense accounts, increase liability/revenue/equity.
-			account := accountMap[e.AccountID]
 			switch account.Type {
 			case models.AccountAsset, models.AccountExpense:
 				if e.EntryType == models.Debit {
@@ -150,9 +166,9 @@ func (s *LedgerService) PostTransaction(req PostTransactionRequest) ([]models.Le
 
 		// Emit audit event inside the same transaction for atomicity.
 		if s.AuditService != nil {
-			event := BuildAuditEvent("ledger_transaction", transactionID.String(), models.AuditCreate, "", "", "", map[string]interface{}{
-				"description":  req.Description,
-				"entry_count":  len(req.Entries),
+			event := BuildAuditEvent("ledger_transaction", transactionID.String(), models.AuditCreate, req.ActorID, "", "", map[string]interface{}{
+				"description": req.Description,
+				"entry_count": len(req.Entries),
 			})
 			if err := s.AuditService.LogEvent(tx, event); err != nil {
 				return err
@@ -171,7 +187,8 @@ func (s *LedgerService) PostTransaction(req PostTransactionRequest) ([]models.Le
 
 // GetTransactions returns ledger entries grouped by transaction ID, optionally
 // filtered by account ID.
-func (s *LedgerService) GetTransactions(accountID string, page, pageSize int) ([]models.LedgerEntry, int64, error) {
+// A non-empty ownerID limits results to that user's accounts.
+func (s *LedgerService) GetTransactions(accountID, ownerID string, page, pageSize int) ([]models.LedgerEntry, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -183,6 +200,9 @@ func (s *LedgerService) GetTransactions(accountID string, page, pageSize int) ([
 
 	if accountID != "" {
 		query = query.Where("account_id = ?", accountID)
+	}
+	if ownerID != "" {
+		query = query.Where("account_id IN (?)", s.DB.Model(&models.Account{}).Select("id").Where("user_id = ?", ownerID))
 	}
 
 	var total int64

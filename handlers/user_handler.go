@@ -35,7 +35,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.Service.UpdateUser(id, updates)
+	user, err := h.Service.UpdateUser(c.GetString("userID"), id, updates)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -48,7 +48,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 func (h *UserHandler) DeleteUser(c *gin.Context) {
 	id := c.Param("id")
 
-	err := h.Service.DeleteUser(id)
+	err := h.Service.DeleteUser(c.GetString("userID"), id)
 	if err != nil {
 		handleServiceError(c, err)
 		return

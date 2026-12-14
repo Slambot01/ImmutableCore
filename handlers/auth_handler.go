@@ -69,6 +69,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		utils.ValidationError(c, "password must be at least 8 characters", nil)
 		return
 	}
+	// bcrypt only accepts up to 72 bytes; longer input would make hashing fail with a 500.
+	if len(req.Password) > 72 {
+		utils.ValidationError(c, "password must be at most 72 bytes", nil)
+		return
+	}
 
 	user, err := h.Service.Register(req.Name, req.Email, req.Password, req.Role)
 	if err != nil {

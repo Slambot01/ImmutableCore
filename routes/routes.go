@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"finance-dashboard/handlers"
@@ -24,6 +26,16 @@ func SetupRoutes(db *gorm.DB) *gin.Engine {
 	}
 
 	router := gin.New()
+
+	// Only honour X-Forwarded-For from known proxies; otherwise clients can fake
+	// their IP and dodge the rate limiter. Behind a load balancer, set its CIDR(s).
+	var trustedProxies []string
+	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
+		trustedProxies = strings.Split(v, ",")
+	}
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		log.Fatalf("invalid TRUSTED_PROXIES: %v", err)
+	}
 
 	// ── Global middleware (order matters) ────────────────────────────────
 	router.Use(gin.Recovery())

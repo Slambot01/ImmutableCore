@@ -21,12 +21,12 @@ func TestDashboardService_GetSummary(t *testing.T) {
 		createTestRecord(t, user.ID, decimal.NewFromFloat(1500.00), models.RecordExpense, "rent", time.Now())
 		createTestRecord(t, user.ID, decimal.NewFromFloat(500.00), models.RecordExpense, "food", time.Now())
 
-		summary, err := service.GetSummary()
+		summary, err := service.GetSummary("")
 
 		assert.NoError(t, err)
 		assert.NotNil(t, summary)
 		assert.Contains(t, summary, "INR")
-		
+
 		inr := summary["INR"]
 		assert.True(t, decimal.NewFromFloat(8000.00).Equal(inr["total_income"].(decimal.Decimal)))
 		assert.True(t, decimal.NewFromFloat(2000.00).Equal(inr["total_expenses"].(decimal.Decimal)))
@@ -37,7 +37,7 @@ func TestDashboardService_GetSummary(t *testing.T) {
 	t.Run("GetSummary empty database returns zeros", func(t *testing.T) {
 		cleanupTables(testDB)
 
-		summary, err := service.GetSummary()
+		summary, err := service.GetSummary("")
 
 		assert.NoError(t, err)
 		assert.NotNil(t, summary)
@@ -53,10 +53,10 @@ func TestDashboardService_GetSummary(t *testing.T) {
 
 		// Soft delete one income record.
 		recordService := &RecordService{DB: testDB}
-		err := recordService.DeleteRecord(toDelete.ID.String())
+		err := recordService.DeleteRecord("", toDelete.ID.String())
 		assert.NoError(t, err)
 
-		summary, err := service.GetSummary()
+		summary, err := service.GetSummary("")
 
 		assert.NoError(t, err)
 		inr := summary["INR"]

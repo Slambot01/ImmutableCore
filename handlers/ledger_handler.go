@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 // LedgerHandler handles double-entry ledger HTTP requests.
@@ -28,6 +29,7 @@ func (h *LedgerHandler) PostTransaction(c *gin.Context) {
 		return
 	}
 
+	req.ActorID = c.GetString("userID")
 	entries, err := h.LedgerService.PostTransaction(req)
 	if err != nil {
 		handleServiceError(c, err)
@@ -44,6 +46,11 @@ func (h *LedgerHandler) PostTransaction(c *gin.Context) {
 // ledger entries, optionally filtered by account.
 func (h *LedgerHandler) GetTransactions(c *gin.Context) {
 	accountID := c.Query("account_id")
+	// Viewers only see entries on their own accounts.
+	ownerID := ""
+	if c.GetString("userRole") == string(models.RoleViewer) {
+		ownerID = c.GetString("userID")
+	}
 	page := 1
 	pageSize := 10
 
@@ -58,7 +65,7 @@ func (h *LedgerHandler) GetTransactions(c *gin.Context) {
 		}
 	}
 
-	entries, total, err := h.LedgerService.GetTransactions(accountID, page, pageSize)
+	entries, total, err := h.LedgerService.GetTransactions(accountID, ownerID, page, pageSize)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -107,6 +114,10 @@ func (h *LedgerHandler) CreateAccount(c *gin.Context) {
 		return
 	}
 
+	// Server-controlled fields: balances only change through ledger postings.
+	account.ID = uuid.Nil
+	account.Balance = decimal.Zero
+
 	// Set owner from authenticated context.
 	userID := c.GetString("userID")
 	parsedUID, err := uuid.Parse(userID)
@@ -130,10 +141,13 @@ func (h *LedgerHandler) CreateAccount(c *gin.Context) {
 func (h *LedgerHandler) GetAccountEntries(c *gin.Context) {
 	accountID := c.Param("id")
 
-	// Verify the account exists.
-	_, err := h.AccountService.GetAccountByID(accountID)
+	account, err := h.AccountService.GetAccountByID(accountID)
 	if err != nil {
 		handleServiceError(c, err)
+		return
+	}
+	if c.GetString("userRole") == string(models.RoleViewer) && account.UserID.String() != c.GetString("userID") {
+		utils.Error(c, http.StatusForbidden, "access denied: you can only view your own accounts")
 		return
 	}
 
@@ -151,7 +165,7 @@ func (h *LedgerHandler) GetAccountEntries(c *gin.Context) {
 		}
 	}
 
-	entries, total, err := h.LedgerService.GetTransactions(accountID, page, pageSize)
+	entries, total, err := h.LedgerService.GetTransactions(accountID, "", page, pageSize)
 	if err != nil {
 		handleServiceError(c, err)
 		return

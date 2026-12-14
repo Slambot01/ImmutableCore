@@ -14,16 +14,16 @@ import (
 
 // Config holds all configuration values loaded from environment variables.
 type Config struct {
-	DBHost     string
-	DBPort     string
-	DBUser     string
-	DBPassword string
-	DBName     string
-	DBSSLMode  string // "disable" for local dev, "require" for production
-	JWTSecret  string
+	DBHost       string
+	DBPort       string
+	DBUser       string
+	DBPassword   string
+	DBName       string
+	DBSSLMode    string // "disable" for local dev, "require" for production
+	JWTSecret    string
 	JWTExpiryHrs int
-	Port       string
-	AppEnv     string // "development", "staging", "production"
+	Port         string
+	AppEnv       string // "development", "staging", "production"
 
 	// Rate limiting.
 	RateLimitPerMinute int
@@ -74,7 +74,7 @@ func ConnectDB(cfg *Config) *gorm.DB {
 		cfg.DBHost, cfg.DBPort, cfg.DBUser, cfg.DBPassword, cfg.DBName, cfg.DBSSLMode,
 	)
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true}) // lets services detect unique/FK violations
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}

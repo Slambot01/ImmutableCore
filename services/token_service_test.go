@@ -2,6 +2,7 @@ package services
 
 import (
 	"testing"
+	"time"
 
 	"finance-dashboard/models"
 
@@ -73,6 +74,10 @@ func TestTokenService_RefreshTokens(t *testing.T) {
 		// Rotate once (old token is now revoked).
 		_, _, err = service.RefreshTokens(originalRefresh)
 		assert.NoError(t, err)
+
+		// Move the revocation outside the grace window so this counts as a replay.
+		testDB.Model(&models.RefreshToken{}).Where("token_hash = ?", hashToken(originalRefresh)).
+			Update("revoked_at", time.Now().Add(-time.Minute))
 
 		// Try to use the old (revoked) token again — replay attack!
 		_, _, err = service.RefreshTokens(originalRefresh)

@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -61,15 +62,16 @@ func TestValidateToken(t *testing.T) {
 		token, err := GenerateToken("user-tamper", "tamper@example.com", "admin", testSecret, 24*time.Hour)
 		assert.NoError(t, err)
 
-		// Tamper with the token by flipping a character in the signature (last segment).
-		runes := []rune(token)
-		lastIdx := len(runes) - 1
-		if runes[lastIdx] == 'a' {
-			runes[lastIdx] = 'b'
+		// Flip a character in the middle of the signature. The last base64url
+		// character carries ignored padding bits, which made this test flaky.
+		b := []byte(token)
+		i := strings.LastIndex(token, ".") + 10
+		if b[i] == 'A' {
+			b[i] = 'B'
 		} else {
-			runes[lastIdx] = 'a'
+			b[i] = 'A'
 		}
-		tampered := string(runes)
+		tampered := string(b)
 
 		claims, err := ValidateToken(tampered, testSecret)
 		assert.Error(t, err)

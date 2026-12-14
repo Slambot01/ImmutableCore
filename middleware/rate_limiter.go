@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"finance-dashboard/utils"
@@ -21,7 +22,7 @@ import (
 // entries can be evicted, preventing unbounded memory growth from many unique IPs.
 type rateLimitEntry struct {
 	limiter  *rate.Limiter
-	lastSeen time.Time
+	lastSeen atomic.Int64 // unix nanos; written by request goroutines, read by eviction
 }
 
 var (
@@ -48,7 +49,7 @@ func startEviction() {
 				now := time.Now()
 				limiters.Range(func(key, value interface{}) bool {
 					entry := value.(*rateLimitEntry)
-					if now.Sub(entry.lastSeen) > entryTTL {
+					if now.Sub(time.Unix(0, entry.lastSeen.Load())) > entryTTL {
 						limiters.Delete(key)
 					}
 					return true
@@ -61,16 +62,14 @@ func startEviction() {
 func getLimiter(ip string) *rate.Limiter {
 	// 100 requests per minute ≈ ~1.67 requests/second, burst of 100.
 	newLimiter := rate.NewLimiter(rate.Limit(100.0/60.0), 100)
-	newEntry := &rateLimitEntry{
-		limiter:  newLimiter,
-		lastSeen: time.Now(),
-	}
+	newEntry := &rateLimitEntry{limiter: newLimiter}
+	newEntry.lastSeen.Store(time.Now().UnixNano())
 
 	// LoadOrStore is atomic — prevents duplicate limiters from concurrent goroutines.
 	actual, loaded := limiters.LoadOrStore(ip, newEntry)
 	if loaded {
 		existing := actual.(*rateLimitEntry)
-		existing.lastSeen = time.Now()
+		existing.lastSeen.Store(time.Now().UnixNano())
 		return existing.limiter
 	}
 	return newLimiter

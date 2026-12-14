@@ -300,7 +300,7 @@ func TestRecordService_UpdateRecord(t *testing.T) {
 		user := createTestUser(t, "Updater", "updater@example.com", "admin")
 		created := createTestRecord(t, user.ID, decimal.NewFromFloat(100.00), models.RecordIncome, "salary", time.Now())
 
-		updated, err := service.UpdateRecord(created.ID.String(), map[string]interface{}{
+		updated, err := service.UpdateRecord("", created.ID.String(), map[string]interface{}{
 			"amount":   200.00, // JSON decoding would give a float64
 			"category": "bonus",
 		})
@@ -316,7 +316,7 @@ func TestRecordService_UpdateRecord(t *testing.T) {
 		user := createTestUser(t, "BadUpdate", "badupdate@example.com", "admin")
 		created := createTestRecord(t, user.ID, decimal.NewFromFloat(100.00), models.RecordIncome, "salary", time.Now())
 
-		updated, err := service.UpdateRecord(created.ID.String(), map[string]interface{}{
+		updated, err := service.UpdateRecord("", created.ID.String(), map[string]interface{}{
 			"type": "refund",
 		})
 
@@ -328,7 +328,7 @@ func TestRecordService_UpdateRecord(t *testing.T) {
 	t.Run("UpdateRecord not found", func(t *testing.T) {
 		cleanupTables(testDB)
 
-		updated, err := service.UpdateRecord("00000000-0000-0000-0000-000000000000", map[string]interface{}{
+		updated, err := service.UpdateRecord("", "00000000-0000-0000-0000-000000000000", map[string]interface{}{
 			"amount": 999.00,
 		})
 
@@ -346,7 +346,7 @@ func TestRecordService_DeleteRecord(t *testing.T) {
 		user := createTestUser(t, "SoftDel", "softdel@example.com", "admin")
 		created := createTestRecord(t, user.ID, decimal.NewFromFloat(500.00), models.RecordExpense, "rent", time.Now())
 
-		err := service.DeleteRecord(created.ID.String())
+		err := service.DeleteRecord("", created.ID.String())
 		assert.NoError(t, err)
 
 		// Normal query should NOT find it (soft deleted).
@@ -361,7 +361,7 @@ func TestRecordService_DeleteRecord(t *testing.T) {
 		user := createTestUser(t, "Verifier", "verifier@example.com", "admin")
 		created := createTestRecord(t, user.ID, decimal.NewFromFloat(250.00), models.RecordIncome, "freelance", time.Now())
 
-		err := service.DeleteRecord(created.ID.String())
+		err := service.DeleteRecord("", created.ID.String())
 		assert.NoError(t, err)
 
 		// Unscoped query SHOULD find it — proves soft delete, not hard delete.
@@ -381,7 +381,7 @@ func TestRecordService_DeleteRecord(t *testing.T) {
 	t.Run("DeleteRecord not found", func(t *testing.T) {
 		cleanupTables(testDB)
 
-		err := service.DeleteRecord("00000000-0000-0000-0000-000000000000")
+		err := service.DeleteRecord("", "00000000-0000-0000-0000-000000000000")
 
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
