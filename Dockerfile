@@ -20,6 +20,9 @@ RUN apk add --no-cache ca-certificates tzdata
 
 COPY --from=builder /api /api
 
+RUN adduser -D -u 10001 app
+USER app
+
 EXPOSE 8080
 
 CMD ["/api"]
